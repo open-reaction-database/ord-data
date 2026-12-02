@@ -66,12 +66,15 @@ def main() -> None:
     allow_patterns = args.allow_pattern or DEFAULT_ALLOW_PATTERNS
     # snapshot_download treats a pattern that matches nothing as a successful
     # download of no files, which reads as success to anyone holding a stale
-    # pattern -- a *.pb.gz one, say, now that the corpus is Parquet. Resolve the
-    # match against the repository listing, not the output directory: that
-    # defaults to the repo root, whose files are mostly not from this download.
-    repo_files = HfApi().list_repo_files(
-        HF_REPO_ID, repo_type="dataset", revision=args.revision
+    # pattern -- a *.pb.gz one, say, now that the corpus is Parquet. Get the
+    # listing and commit together so the branch cannot move between the match
+    # check and the download.
+    info = HfApi().dataset_info(
+        HF_REPO_ID, revision=args.revision, expand=["sha", "siblings"]
     )
+    if not info.sha or info.siblings is None:
+        raise SystemExit(f"Could not resolve files for {HF_REPO_ID}@{args.revision}.")
+    repo_files = (file.rfilename for file in info.siblings)
     matched = list(filter_repo_objects(repo_files, allow_patterns=allow_patterns))
     if not matched:
         raise SystemExit(
@@ -82,13 +85,12 @@ def main() -> None:
     local_dir = snapshot_download(
         repo_id=HF_REPO_ID,
         repo_type="dataset",
-        revision=args.revision,
+        revision=info.sha,
         local_dir=str(args.output_dir),
         allow_patterns=allow_patterns,
     )
     print(
-        f"Downloaded {len(matched)} files from "
-        f"{HF_REPO_ID}@{args.revision} to {local_dir}"
+        f"Downloaded {len(matched)} files from {HF_REPO_ID}@{info.sha} to {local_dir}"
     )
 
 
