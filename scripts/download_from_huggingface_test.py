@@ -29,7 +29,6 @@ PARQUET = "data/00/ord_dataset-a.parquet"
 @pytest.fixture
 def hub(monkeypatch: pytest.MonkeyPatch) -> Mock:
     api = Mock()
-    api.list_repo_files.return_value = ["README.md", PARQUET]
     api.dataset_info.return_value = DatasetInfo(
         id=download.HF_REPO_ID,
         sha=ORIGINAL_SHA,
