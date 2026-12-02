@@ -109,7 +109,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(message)s", force=True)
 
     # Distinguish "aimed at the wrong tree" from "nothing to convert": with the
     # corpus stored as Parquet only, an empty glob is the steady state and must

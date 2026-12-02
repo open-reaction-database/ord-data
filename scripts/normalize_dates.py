@@ -206,7 +206,7 @@ def main() -> None:
     if not (args.username or args.name):
         parser.error("validation requires --username or --name")
 
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(message)s", force=True)
 
     person = reaction_pb2.Person(
         username=args.username,
