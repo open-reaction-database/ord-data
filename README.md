@@ -246,8 +246,8 @@ Published datasets are stored as Parquet only, and new submissions are written
 that way by `process_dataset.py`, so `data/` holds no `.pb.gz` to convert.
 [`scripts/convert_to_parquet.py`](scripts/convert_to_parquet.py) handles the
 case where one lands there anyway: it globs `data/*/ord_dataset-*.pb.gz`,
-converts each 1:1 (carrying the existing `dataset_id`), and refuses to overwrite
-an existing output whose reaction count disagrees with its input. Converting the
+converts each 1:1 (carrying the existing `dataset_id`), and skips an existing
+output only if its metadata and ordered reactions match the input. Converting the
 corpus is this script's job, not a side effect of editing one dataset, which is
 why `process_dataset.py` leaves an edited file in whatever format it has.
 

@@ -19,10 +19,10 @@ Outputs are placed at ``data/<2-hex-prefix>/ord_dataset-<id>.parquet`` where
 the prefix matches the dataset_id. After converting, delete the ``.pb.gz``
 inputs so only the Parquet versions are committed (see README.md).
 
-Re-running is safe: an output already holding the same reaction count as its
-input is left alone. An output that disagrees, or two inputs claiming one output
-path, is an error -- the documented procedure deletes the ``.pb.gz`` afterwards,
-so a wrongly skipped file would lose its only copy.
+Re-running is safe: an output that matches its input's dataset metadata and
+ordered reactions is left alone. An output that disagrees, or two inputs
+claiming one output path, is an error -- the documented procedure deletes the
+``.pb.gz`` afterwards, so a wrongly skipped file would lose its only copy.
 """
 
 import argparse
@@ -62,8 +62,8 @@ def _convert(
 
     Raises:
         ValueError: If the dataset_id is missing or malformed, if another input
-            already claimed this output path, or if an existing output disagrees
-            with the input about the reaction count.
+            already claimed this output path, or if an existing output differs
+            from the input.
     """
     dataset = message_helpers.load_message(str(src), dataset_pb2.Dataset)
     # The prefix directory is sliced straight out of the id, so a malformed id
@@ -79,12 +79,26 @@ def _convert(
         )
     claimed[out] = src
     if out.exists():
-        existing = len(parquet.DatasetView(str(out)).reactions)
+        view = parquet.DatasetView(out)
+        existing = len(view.reactions)
         if existing != len(dataset.reactions):
             raise ValueError(
                 f"{rel} exists with {existing} reactions but this input has "
                 f"{len(dataset.reactions)}; delete the stale output to reconvert"
             )
+        if (view.name, view.description, view.dataset_id) != (
+            dataset.name,
+            dataset.description,
+            dataset.dataset_id,
+        ):
+            raise ValueError(f"{rel} differs from the input dataset metadata")
+        # Parquet derives its ID column from the reactions themselves.
+        rows = zip(view.iter_reactions(), dataset.reactions, strict=True)
+        for row, ((indexed_id, stored), source) in enumerate(rows, start=1):
+            stored_payload = stored.SerializeToString(deterministic=True)
+            source_payload = source.SerializeToString(deterministic=True)
+            if indexed_id != source.reaction_id or stored_payload != source_payload:
+                raise ValueError(f"{rel} differs from the input at reaction row {row}")
         return f"skip (verified) {rel}  ({existing} rxns)"
     if dry_run:
         return f"would write     {rel}  ({len(dataset.reactions)} rxns)"
