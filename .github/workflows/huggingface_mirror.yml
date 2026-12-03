@@ -19,8 +19,11 @@
 # - Pull requests touching `data/**` or the mirror tooling: dry-run that
 #   posts the planned uploads/deletions to the job summary.
 #
-# Requires an `HF_TOKEN` repository secret with write access to the
-# Hugging Face dataset (only used on the push-to-main path).
+# Authenticates with Hugging Face Trusted Publishers: huggingface_hub exchanges
+# the job's GitHub OIDC token for a short-lived token scoped to the dataset.
+# The exchange needs a trusted publisher on the dataset matching repository
+# open-reaction-database/ord-data, branch `main`, and workflow
+# `huggingface_mirror.yml`; renaming this file breaks it.
 
 name: Hugging Face Mirror
 
@@ -48,6 +51,10 @@ on:
 jobs:
   mirror:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets huggingface_hub mint the OIDC token it exchanges with Hugging Face.
+      id-token: write
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -96,7 +103,7 @@ jobs:
     # ${DRY_RUN_FLAG:+...} expands to no argument at all.
     - name: Mirror to Hugging Face
       env:
-        HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        HF_OIDC_RESOURCE: datasets/open-reaction-database/ord-data
         DRY_RUN_FLAG: ${{ github.event_name == 'pull_request' && '--dry-run' || '' }}
         RANGE_BASE: ${{ steps.range.outputs.base }}
         RANGE_HEAD: ${{ steps.range.outputs.head }}

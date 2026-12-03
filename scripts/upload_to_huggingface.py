@@ -26,22 +26,29 @@ metadata. The GitHub README itself stays plain (front matter would render as
 a table there). The card is regenerated on every mirror commit, so its config
 list always matches the parquet files on disk.
 
-Authentication uses the HF_TOKEN environment variable (not required in
-`--dry-run` mode).
+Authentication goes through huggingface_hub's token resolution and is not
+required in `--dry-run` mode. In CI, setting `HF_OIDC_RESOURCE` makes
+huggingface_hub exchange the job's GitHub OIDC token for a short-lived token
+scoped to the dataset (Hugging Face Trusted Publishers); locally, `HF_TOKEN` or
+a `hf auth login` token works.
 
 This script is invoked from `.github/workflows/huggingface_mirror.yml`;
 it can also be run locally for manual backfills.
 """
 
 import argparse
-import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
-from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
+from huggingface_hub import (
+    CommitOperationAdd,
+    CommitOperationDelete,
+    HfApi,
+    get_token,
+)
 
 HF_REPO_ID = "open-reaction-database/ord-data"
 # Files mirrored to the HF dataset. Datasets + dataset-card-relevant docs +
@@ -407,9 +414,13 @@ def main() -> None:
         print("\nDry run: not fetching LFS or contacting Hugging Face.")
         return
 
-    token = os.environ.get("HF_TOKEN")
-    if not token:
-        raise SystemExit("HF_TOKEN environment variable is not set.")
+    # Resolve credentials first, so a failed OIDC exchange or a missing token
+    # stops the run before the LFS pull.
+    if get_token() is None:
+        raise SystemExit(
+            "No Hugging Face credentials: set HF_OIDC_RESOURCE in CI, or set "
+            "HF_TOKEN or run `hf auth login` locally."
+        )
 
     lfs_pull(plan.uploads, args.repo_root)
 
@@ -432,7 +443,9 @@ def main() -> None:
         )
     )
 
-    HfApi(token=token).create_commit(
+    # No token argument: HfApi resolves one per request, which re-exchanges an
+    # OIDC token that would expire during a long upload.
+    HfApi().create_commit(
         repo_id=HF_REPO_ID,
         repo_type="dataset",
         operations=operations,

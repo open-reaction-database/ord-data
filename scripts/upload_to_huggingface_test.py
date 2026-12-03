@@ -15,12 +15,16 @@
 """Tests for the Hugging Face mirror script."""
 
 import csv
+import sys
 from pathlib import Path
 
 import pytest
+import upload_to_huggingface
 from upload_to_huggingface import (
+    HF_REPO_ID,
     USPTO_GRANTS_IDS,
     USPTO_MIT_SPLITS,
+    DiffPlan,
     build_configs,
     parse_name_status,
 )
@@ -155,3 +159,78 @@ def test_build_configs_emits_one_config_per_dataset(tmp_path: Path) -> None:
 def test_build_configs_on_empty_tree_yields_only_default(tmp_path: Path) -> None:
     configs = build_configs(tmp_path)
     assert configs == [{"config_name": "default", "default": True, "data_files": []}]
+
+
+def _stub_mirror_inputs(
+    monkeypatch: pytest.MonkeyPatch, repo_root: Path, *, logged_in: bool
+) -> None:
+    """Stubs the git, card, and credential inputs of main() for one upload."""
+    resolved = "hf_jwt_test" if logged_in else None
+    monkeypatch.setattr(
+        upload_to_huggingface,
+        "compute_plan",
+        lambda base, head, repo_root: DiffPlan(uploads=["data/a.pb.gz"]),
+    )
+    monkeypatch.setattr(
+        upload_to_huggingface,
+        "compose_readme",
+        lambda repo_root: "---\nlicense: cc-by-sa-4.0\n---\n\nbody\n",
+    )
+    monkeypatch.setattr(upload_to_huggingface, "get_token", lambda: resolved)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upload_to_huggingface.py",
+            "--base=base",
+            "--head=head",
+            f"--repo-root={repo_root}",
+        ],
+    )
+
+
+def test_main_without_credentials_exits_before_lfs_pull(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stub_mirror_inputs(monkeypatch, tmp_path, logged_in=False)
+
+    def fail_lfs_pull(paths: list[str], repo_root: Path) -> None:
+        raise AssertionError("lfs_pull ran without credentials")
+
+    monkeypatch.setattr(upload_to_huggingface, "lfs_pull", fail_lfs_pull)
+
+    with pytest.raises(SystemExit, match=r"^No Hugging Face credentials"):
+        upload_to_huggingface.main()
+
+
+def test_main_leaves_token_resolution_to_hfapi(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stub_mirror_inputs(monkeypatch, tmp_path, logged_in=True)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "a.pb.gz").write_bytes(b"dataset")
+    monkeypatch.setattr(
+        upload_to_huggingface, "lfs_pull", lambda paths, repo_root: None
+    )
+    constructor_kwargs: list[dict] = []
+    commits: list[dict] = []
+
+    class FakeHfApi:
+        def __init__(self, **kwargs) -> None:
+            constructor_kwargs.append(kwargs)
+
+        def create_commit(self, **kwargs) -> None:
+            commits.append(kwargs)
+
+    monkeypatch.setattr(upload_to_huggingface, "HfApi", FakeHfApi)
+
+    upload_to_huggingface.main()
+
+    assert constructor_kwargs == [{}]
+    assert len(commits) == 1
+    assert commits[0]["repo_id"] == HF_REPO_ID
+    assert commits[0]["repo_type"] == "dataset"
+    assert [op.path_in_repo for op in commits[0]["operations"]] == [
+        "data/a.pb.gz",
+        "README.md",
+    ]
