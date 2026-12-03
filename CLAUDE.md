@@ -141,7 +141,10 @@ pulls the **changed** objects from GitHub.
   `process_dataset.py` and `uv.lock` are contributor-controlled.
 - **`retarget_submission.yml`** — `pull_request_target`, API-only, checks out
   nothing. Creates the `#<number>` branch, brings it up to date with `main`
-  (fast-forward, else merge), and repoints the PR.
+  (fast-forward, else merge), and repoints the PR. GitHub blocks
+  `pull_request_target` in public repositories unless an Actions policy allows
+  it; this repository's policy (Settings → Actions → Policies) allows it for
+  this workflow's path.
 - **`huggingface_mirror.yml`** — mirrors `data/**` + docs to HF on push to
   `main` (dry-run on PRs) via `scripts/upload_to_huggingface.py`, authenticated
   by HF Trusted Publishers (`id-token: write` + `HF_OIDC_RESOURCE`, no secret).
@@ -166,6 +169,11 @@ token scope).
 - `pull_request_target` workflows run the copy on `main`, so a change to when
   one reports takes effect only **after** merge, never in the PR that makes it.
   Requiring such a check before its enabling change lands deadlocks every PR.
+- A `retarget` run that ends in `startup_failure` with no jobs means the Actions
+  policy allowing `pull_request_target` is missing or no longer names
+  `.github/workflows/retarget_submission.yml`; the run's annotation says so. A
+  startup failure cannot be re-run, so after fixing the policy start a new run
+  with a pull request event (an edit to the body is enough).
 - Take a PR's changed files from `gh api …/pulls/N/files`, never
   `git diff upstream/main`: a `#<number>` branch that has fallen behind makes
   every intervening merge look like a submitted file. The endpoint truncates at
