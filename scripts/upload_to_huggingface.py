@@ -27,9 +27,10 @@ a table there). The card is regenerated on every mirror commit, so its config
 list always matches the parquet files on disk.
 
 Authentication goes through huggingface_hub's token resolution and is not
-required in `--dry-run` mode. In CI, `HF_OIDC_RESOURCE` exchanges the job's
-GitHub OIDC token for a short-lived token scoped to the dataset (Hugging Face
-Trusted Publishers); locally, `HF_TOKEN` or a `hf auth login` token works.
+required in `--dry-run` mode. In CI, setting `HF_OIDC_RESOURCE` makes
+huggingface_hub exchange the job's GitHub OIDC token for a short-lived token
+scoped to the dataset (Hugging Face Trusted Publishers); locally, `HF_TOKEN` or
+a `hf auth login` token works.
 
 This script is invoked from `.github/workflows/huggingface_mirror.yml`;
 it can also be run locally for manual backfills.
@@ -413,8 +414,8 @@ def main() -> None:
         print("\nDry run: not fetching LFS or contacting Hugging Face.")
         return
 
-    # Resolve credentials before the LFS pull, so a failed OIDC exchange or a
-    # missing token stops the run before it downloads anything.
+    # Resolve credentials first, so a failed OIDC exchange or a missing token
+    # stops the run before the LFS pull.
     if get_token() is None:
         raise SystemExit(
             "No Hugging Face credentials: set HF_OIDC_RESOURCE in CI, or set "

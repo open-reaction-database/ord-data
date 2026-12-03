@@ -226,8 +226,6 @@ def test_main_leaves_token_resolution_to_hfapi(
 
     upload_to_huggingface.main()
 
-    # No token argument, so each request re-resolves one and an expiring OIDC
-    # token is re-exchanged.
     assert constructor_kwargs == [{}]
     assert len(commits) == 1
     assert commits[0]["repo_id"] == HF_REPO_ID

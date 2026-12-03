@@ -21,9 +21,9 @@
 #
 # Authenticates with Hugging Face Trusted Publishers: huggingface_hub exchanges
 # the job's GitHub OIDC token for a short-lived token scoped to the dataset.
-# The publisher registered in the dataset's settings matches repository
+# The exchange needs a trusted publisher on the dataset matching repository
 # open-reaction-database/ord-data, branch `main`, and workflow
-# `huggingface_mirror.yml`, so renaming this file breaks the exchange.
+# `huggingface_mirror.yml`; renaming this file breaks it.
 
 name: Hugging Face Mirror
 
