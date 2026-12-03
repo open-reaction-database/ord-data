@@ -33,6 +33,11 @@ name: Retarget Submission
 # only ever used for GitHub API calls about the pull request; this workflow
 # checks out no code at all, and in particular never checks out the fork's head,
 # so nothing the contributor controls is read or executed here.
+# GitHub blocks pull_request_target in public repositories unless an Actions
+# policy allows it. This repository has one (Settings > Actions > Policies) that
+# allows it for this file by path, so renaming the file means updating the
+# policy. Without it every run ends in startup_failure, and the required
+# `retarget` check never reports.
 # `edited` fires when a base branch is changed, so a submission pointed back at
 # main by hand is moved again. The repoint below does re-trigger this workflow
 # when it is made with the app token, which terminates rather than recurses:
