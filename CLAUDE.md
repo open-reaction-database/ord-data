@@ -143,7 +143,8 @@ pulls the **changed** objects from GitHub.
   nothing. Creates the `#<number>` branch, brings it up to date with `main`
   (fast-forward, else merge), and repoints the PR.
 - **`huggingface_mirror.yml`** — mirrors `data/**` + docs to HF on push to
-  `main` (dry-run on PRs) via `scripts/upload_to_huggingface.py` + `HF_TOKEN`.
+  `main` (dry-run on PRs) via `scripts/upload_to_huggingface.py`, authenticated
+  by HF Trusted Publishers (`id-token: write` + `HF_OIDC_RESOURCE`, no secret).
 
 ## Bandwidth / billing
 
