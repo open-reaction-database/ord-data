@@ -650,17 +650,21 @@ class TestSubmissionWorkflow:
     def test_change_summary_edits_its_earlier_comment(self, setup, pull_request):
         test_subdirectory, _ = setup
         marker = process_dataset._CHANGE_SUMMARY_MARKER
+        older = _FakeComment(f"{marker}\nChange summary: older")
         earlier = _FakeComment(f"{marker}\nChange summary: stale")
-        unmarked = _FakeComment("Change summary: from before the marker")
+        # Each of these comes after the comment to edit, so it would be picked if
+        # its author or its missing marker were not checked.
         quoted = _FakeComment(f"{marker}\nA person's comment", user_type="User")
-        pull_request.comments = [unmarked, earlier, quoted]
+        unmarked = _FakeComment("Change summary: from before the marker")
+        pull_request.comments = [older, earlier, quoted, unmarked]
         _submit_without_reaction_ids(test_subdirectory)
         self._run(test_subdirectory, ["--issue", "1", "--token", "token"])
         assert not pull_request.created
         assert earlier.edited
         assert "| 2 | 0 | 0 |" in earlier.body
-        assert not unmarked.edited
+        assert not older.edited
         assert not quoted.edited
+        assert not unmarked.edited
 
     def test_modify_dataset(self, setup):
         test_subdirectory, dataset_filename = setup

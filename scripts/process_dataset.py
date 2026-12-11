@@ -425,8 +425,8 @@ def _write_change_summary(issue: Issue, summary: str) -> None:
 
     Every run of the update step reports on the whole pull request, so one comment
     kept current reads better than a new one per push. Only a bot's comment carrying
-    the marker is edited: a person's comment is never overwritten, even one that
-    happens to contain the marker.
+    the marker is edited, the latest if there are several: a person's comment is never
+    overwritten, even one that happens to contain the marker.
 
     Args:
         issue: The pull request, as an issue.
@@ -508,9 +508,9 @@ def run(
                             f"Reaction is larger than --max_size "
                             f"({reaction_size} vs {args.max_size})"
                         )
-        # The change summary describes the dataset as it lands: by its path under
-        # data/ and by reaction IDs, which a new submission only has once the update
-        # assigns them.
+        # With --update, the change summary describes the dataset as it lands: by its
+        # path under data/ and by reaction IDs, which a new submission only has once
+        # the update assigns them.
         summary_filename = file_status.filename
         if args.update and dataset is not None and is_valid:
             # An explicit --output_format always wins; that is what it is for,
