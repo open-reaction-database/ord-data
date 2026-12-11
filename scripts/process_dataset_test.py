@@ -842,6 +842,33 @@ class TestSubmissionWorkflow:
         assert not changed
         assert len(filenames) == 1
 
+    def test_replace_dataset_at_its_own_path(self, setup, pull_request):
+        # A replacement keeps the dataset ID of the dataset it deletes, so in the
+        # same format it is written to the deleted path, and both inputs report
+        # under that one row of the change summary.
+        test_subdirectory, dataset_filename = setup
+        dataset = message_helpers.load_message(dataset_filename, dataset_pb2.Dataset)
+        dataset.reactions[0].ClearField("reaction_id")
+        message_helpers.save_message(
+            dataset, pathlib.Path(test_subdirectory) / "test.pbtxt"
+        )
+        subprocess.run(["git", "rm", dataset_filename], check=True)
+        added, removed, changed, filenames = self._run(
+            test_subdirectory,
+            ["--output_format", ".pb.gz", "--issue", "1", "--token", "token"],
+        )
+        assert filenames == [dataset_filename]
+        (reaction,) = message_helpers.load_message(
+            dataset_filename, dataset_pb2.Dataset
+        ).reactions
+        assert added == {reaction.reaction_id}
+        assert removed == {"ord-10aed8b5dffe41fab09f5b2cc9c58ad9"}
+        assert not changed
+        (body,) = pull_request.created
+        output = pathlib.Path(dataset_filename).relative_to(test_subdirectory)
+        assert body.count(output.as_posix()) == 1
+        assert f"| {output.as_posix()} | 1 | 1 | 0 |" in body
+
 
 class TestDatasetSuffix:
     @pytest.mark.parametrize(

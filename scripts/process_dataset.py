@@ -541,7 +541,16 @@ def run(
             added, removed, changed = get_change_stats(
                 datasets, [file_status], base=args.base
             )
-            change_stats[summary_filename] = (added, removed, changed)
+            # A replacement keeps the dataset ID of the dataset it deletes, so in the
+            # same format it lands on the deleted path and both inputs share a row.
+            row_added, row_removed, row_changed = change_stats.get(
+                summary_filename, (set(), set(), set())
+            )
+            change_stats[summary_filename] = (
+                row_added | added,
+                row_removed | removed,
+                row_changed | changed,
+            )
             logger.info(
                 "Summary: +%d -%d Δ%d reaction IDs",
                 len(added),
