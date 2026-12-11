@@ -18,6 +18,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import types
 
 import process_dataset
 import pytest
@@ -27,6 +28,56 @@ from ord_schema.proto import dataset_pb2, reaction_pb2
 from rdkit import RDLogger
 
 logger = get_logger(__name__)
+
+
+class _FakeComment:
+    """Stands in for a PyGithub IssueComment."""
+
+    def __init__(self, body: str, user_type: str = "Bot"):
+        self.body = body
+        self.user = types.SimpleNamespace(type=user_type)
+        self.edited = False
+
+    def edit(self, body: str) -> None:
+        self.body = body
+        self.edited = True
+
+
+class _FakeIssue:
+    """Stands in for a PyGithub Issue, recording the comments written to it."""
+
+    def __init__(self, comments: list[_FakeComment] | None = None):
+        self.comments = comments or []
+        self.created: list[str] = []
+
+    def get_comments(self) -> list[_FakeComment]:
+        return list(self.comments)
+
+    def create_comment(self, body: str) -> _FakeComment:
+        self.created.append(body)
+        comment = _FakeComment(body)
+        self.comments.append(comment)
+        return comment
+
+
+def _submit_without_reaction_ids(test_subdirectory: str) -> None:
+    """Stages a valid new dataset whose reactions have no IDs yet."""
+    reaction = reaction_pb2.Reaction()
+    component = reaction.inputs["ethylamine"].components.add()
+    component.identifiers.add(type="SMILES", value="CCN")
+    component.is_limiting = True
+    component.amount.moles.value = 2
+    component.amount.moles.units = reaction_pb2.Moles.MILLIMOLE
+    reaction.outcomes.add().conversion.value = 25
+    reaction.provenance.record_created.time.value = "2020-01-01"
+    reaction.provenance.record_created.person.username = "test"
+    reaction.provenance.record_created.person.email = "test@example.com"
+    dataset = dataset_pb2.Dataset(
+        name="test", description="test", reactions=[reaction, reaction]
+    )
+    message_helpers.save_message(
+        dataset, pathlib.Path(test_subdirectory) / "test.pbtxt"
+    )
 
 
 class TestProcessDataset:
@@ -393,7 +444,6 @@ class TestSubmissionWorkflow:
         this_dataset_filename = pathlib.Path(test_subdirectory) / "test.pbtxt"
         message_helpers.save_message(dataset, this_dataset_filename)
         added, removed, changed, filenames = self._run(test_subdirectory)
-        assert added == {"test"}
         assert not removed
         assert not changed
         assert len(filenames) == 2
@@ -404,7 +454,10 @@ class TestSubmissionWorkflow:
         dataset = parquet.load_dataset(filenames[0])
         assert dataset.dataset_id
         assert len(dataset.reactions) == 1
-        assert dataset.reactions[0].reaction_id
+        # "test" is not a canonical ID, so the update replaces it, and the change
+        # summary counts the ID that lands.
+        assert dataset.reactions[0].reaction_id.startswith("ord-")
+        assert added == {dataset.reactions[0].reaction_id}
         # Submissions are normalized to the canonical on-disk format.
         assert filenames[0].endswith(".parquet")
 
@@ -431,7 +484,6 @@ class TestSubmissionWorkflow:
         this_dataset_filename = pathlib.Path(test_subdirectory) / f"test{suffix}"
         message_helpers.save_message(dataset, this_dataset_filename)
         added, removed, changed, filenames = self._run(test_subdirectory)
-        assert added == {"test"}
         assert not removed
         assert not changed
         # The submission is rewritten into data/ and the root input is gone.
@@ -441,7 +493,7 @@ class TestSubmissionWorkflow:
         written = parquet.load_dataset(filenames[0])
         assert written.dataset_id
         assert len(written.reactions) == 1
-        assert written.reactions[0].reaction_id
+        assert added == {written.reactions[0].reaction_id}
         # Submissions are normalized to the canonical on-disk format.
         assert filenames[0].endswith(".parquet")
 
@@ -469,7 +521,6 @@ class TestSubmissionWorkflow:
         added, removed, changed, filenames = self._run(
             test_subdirectory, ["--output_format", ".parquet"]
         )
-        assert added == {"test"}
         assert not removed
         assert not changed
         # cleanup ran (input no longer at top level); atomic publish completed.
@@ -481,6 +532,7 @@ class TestSubmissionWorkflow:
         assert result.dataset_id.startswith("ord_dataset-")
         assert len(result.reactions) == 1
         assert result.reactions[0].reaction_id.startswith("ord-")
+        assert added == {result.reactions[0].reaction_id}
 
     def test_add_sharded_dataset(self, setup):
         test_subdirectory, dataset_filename = setup
@@ -511,15 +563,18 @@ class TestSubmissionWorkflow:
         dataset2_filename = pathlib.Path(test_subdirectory) / "test2.pbtxt"
         message_helpers.save_message(dataset2, dataset2_filename)
         added, removed, changed, filenames = self._run(test_subdirectory)
-        assert added == {"test1", "test2"}
         assert not removed
         assert not changed
         assert len(filenames) == 3
         filenames.pop(filenames.index(dataset_filename))
         assert len(filenames) == 2
+        written_ids = set()
         for filename in filenames:
             dataset = parquet.load_dataset(filename)
             assert len(dataset.reactions) == 1
+            written_ids.add(dataset.reactions[0].reaction_id)
+        assert len(written_ids) == 2
+        assert added == written_ids
         assert not dataset1_filename.exists()
         assert not dataset2_filename.exists()
 
@@ -556,6 +611,57 @@ class TestSubmissionWorkflow:
         assert dataset.reactions[0].reaction_id == reaction_id
         assert len(dataset.reactions[0].provenance.record_modified) == 0
 
+    @pytest.fixture
+    def pull_request(self, monkeypatch) -> _FakeIssue:
+        """Routes the change summary to a fake pull request."""
+        issue = _FakeIssue()
+        repo = types.SimpleNamespace(get_issue=lambda number: issue)
+        client = types.SimpleNamespace(get_repo=lambda name: repo)
+        monkeypatch.setattr(process_dataset.github, "Github", lambda token: client)
+        monkeypatch.setenv("GITHUB_REPOSITORY", "Open-Reaction-Database/ord-data")
+        return issue
+
+    def test_add_dataset_without_reaction_ids(self, setup):
+        # Submissions arrive without reaction IDs, so the reactions they add are
+        # only countable by the IDs the update assigns.
+        test_subdirectory, dataset_filename = setup
+        _submit_without_reaction_ids(test_subdirectory)
+        added, removed, changed, filenames = self._run(test_subdirectory)
+        filenames.pop(filenames.index(dataset_filename))
+        written = parquet.load_dataset(filenames[0])
+        assert len(added) == 2
+        assert added == {reaction.reaction_id for reaction in written.reactions}
+        assert not removed
+        assert not changed
+
+    def test_change_summary_names_the_written_dataset(self, setup, pull_request):
+        test_subdirectory, dataset_filename = setup
+        _submit_without_reaction_ids(test_subdirectory)
+        _, _, _, filenames = self._run(
+            test_subdirectory, ["--issue", "1", "--token", "token"]
+        )
+        filenames.pop(filenames.index(dataset_filename))
+        (body,) = pull_request.created
+        assert body.startswith(process_dataset._CHANGE_SUMMARY_MARKER)
+        output = pathlib.Path(filenames[0]).relative_to(test_subdirectory).as_posix()
+        assert f"| {output} | 2 | 0 | 0 |" in body
+        assert "test.pbtxt" not in body
+
+    def test_change_summary_edits_its_earlier_comment(self, setup, pull_request):
+        test_subdirectory, _ = setup
+        marker = process_dataset._CHANGE_SUMMARY_MARKER
+        earlier = _FakeComment(f"{marker}\nChange summary: stale")
+        unmarked = _FakeComment("Change summary: from before the marker")
+        quoted = _FakeComment(f"{marker}\nA person's comment", user_type="User")
+        pull_request.comments = [unmarked, earlier, quoted]
+        _submit_without_reaction_ids(test_subdirectory)
+        self._run(test_subdirectory, ["--issue", "1", "--token", "token"])
+        assert not pull_request.created
+        assert earlier.edited
+        assert "| 2 | 0 | 0 |" in earlier.body
+        assert not unmarked.edited
+        assert not quoted.edited
+
     def test_modify_dataset(self, setup):
         test_subdirectory, dataset_filename = setup
         dataset = message_helpers.load_message(dataset_filename, dataset_pb2.Dataset)
@@ -578,7 +684,6 @@ class TestSubmissionWorkflow:
         dataset.reactions.add().CopyFrom(reaction)
         message_helpers.save_message(dataset, dataset_filename)
         added, removed, changed, filenames = self._run(test_subdirectory)
-        assert added == {"test"}
         assert not removed
         assert changed == {"ord-10aed8b5dffe41fab09f5b2cc9c58ad9"}
         # Editing a dataset already in the repository leaves it in the format it
@@ -596,7 +701,8 @@ class TestSubmissionWorkflow:
         assert (
             dataset.reactions[0].reaction_id == updated_dataset.reactions[0].reaction_id
         )
-        assert updated_dataset.reactions[1].reaction_id
+        assert updated_dataset.reactions[1].reaction_id.startswith("ord-")
+        assert added == {updated_dataset.reactions[1].reaction_id}
 
     def test_modify_dataset_with_explicit_output_format(self, setup):
         # --output_format is how a deliberate one-off conversion is requested,
@@ -618,10 +724,16 @@ class TestSubmissionWorkflow:
         dataset.reactions[0].reaction_id = "test_rename"
         message_helpers.save_message(dataset, dataset_filename)
         added, removed, changed, filenames = self._run(test_subdirectory)
-        assert added == {"test_rename"}
         assert removed == {"ord-10aed8b5dffe41fab09f5b2cc9c58ad9"}
         assert not changed
         assert filenames == [dataset_filename]
+        # "test_rename" is not a canonical ID, so the update replaces it.
+        updated_dataset = message_helpers.load_message(
+            dataset_filename, dataset_pb2.Dataset
+        )
+        (reaction,) = updated_dataset.reactions
+        assert reaction.reaction_id.startswith("ord-")
+        assert added == {reaction.reaction_id}
 
     def test_add_dataset_with_validation_errors(self, setup):
         test_subdirectory, _ = setup

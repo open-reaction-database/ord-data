@@ -46,6 +46,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 
 import github
+from github.Issue import Issue
 from ord_schema import (
     atomic_io,
     message_helpers,
@@ -64,6 +65,9 @@ DEFAULT_OUTPUT_FORMAT = ".parquet"
 
 # The start of every Git LFS pointer file.
 _LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/"
+
+# Heads the change summary comment, so later runs find it and edit it in place.
+_CHANGE_SUMMARY_MARKER = "<!-- process_dataset.py change summary -->"
 
 
 @dataclasses.dataclass(eq=True, frozen=True, order=True)
@@ -336,7 +340,7 @@ def _run_updates(
     output_format: str,
     write_errors: bool,
     cleanup_files: bool,
-) -> None:
+) -> dict[str, tuple[str, dataset_pb2.Dataset | parquet.DatasetView]]:
     """Updates the submission files.
 
     When the input is a ``DatasetView`` and the output is also Parquet, the update runs
@@ -344,8 +348,13 @@ def _run_updates(
     (validation runs against the temp before the rename). Otherwise the in-memory path
     mutates the Dataset in place, validates, and writes through
     ``ord_schema.datasets.save_dataset``.
+
+    Returns:
+        Dict mapping each input filename to the filename it was written to and the
+        Dataset as written, with the IDs the update assigned.
     """
     options = validations.ValidationOptions(validate_ids=True, require_provenance=True)
+    updated: dict[str, tuple[str, dataset_pb2.Dataset | parquet.DatasetView]] = {}
     for input_filename, dataset in datasets.items():
         is_parquet_stream = (
             isinstance(dataset, parquet.DatasetView) and output_format == ".parquet"
@@ -382,6 +391,10 @@ def _run_updates(
                 logger.info("writing Dataset to %s", output_filename)
             if cleanup_files:
                 cleanup(input_filename, output_filename)
+            updated[input_filename] = (
+                output_filename,
+                parquet.DatasetView(output_filename),
+            )
             continue
         # In-memory path: materialize a Parquet input if the requested output
         # format is not Parquet (so we can mutate via update_dataset).
@@ -403,6 +416,31 @@ def _run_updates(
             cleanup(input_filename, output_filename)
         logger.info("writing Dataset to %s", output_filename)
         save_dataset(dataset, output_filename)
+        updated[input_filename] = (output_filename, dataset)
+    return updated
+
+
+def _write_change_summary(issue: Issue, summary: str) -> None:
+    """Writes the change summary to a pull request, editing its earlier one in place.
+
+    Every run of the update step reports on the whole pull request, so one comment
+    kept current reads better than a new one per push. Only a bot's comment carrying
+    the marker is edited: a person's comment is never overwritten, even one that
+    happens to contain the marker.
+
+    Args:
+        issue: The pull request, as an issue.
+        summary: Markdown for the comment, without the marker.
+    """
+    body = f"{_CHANGE_SUMMARY_MARKER}\n{summary}"
+    earlier = None
+    for comment in issue.get_comments():
+        if comment.user.type == "Bot" and _CHANGE_SUMMARY_MARKER in comment.body:
+            earlier = comment
+    if earlier is None:
+        issue.create_comment(body)
+    else:
+        earlier.edit(body)
 
 
 def run(
@@ -470,17 +508,10 @@ def run(
                             f"Reaction is larger than --max_size "
                             f"({reaction_size} vs {args.max_size})"
                         )
-        if args.base:
-            added, removed, changed = get_change_stats(
-                datasets, [file_status], base=args.base
-            )
-            change_stats[file_status.filename] = (added, removed, changed)
-            logger.info(
-                "Summary: +%d -%d Δ%d reaction IDs",
-                len(added),
-                len(removed),
-                len(changed),
-            )
+        # The change summary describes the dataset as it lands: by its path under
+        # data/ and by reaction IDs, which a new submission only has once the update
+        # assigns them.
+        summary_filename = file_status.filename
         if args.update and dataset is not None and is_valid:
             # An explicit --output_format always wins; that is what it is for,
             # including converting an existing dataset on purpose. Absent one,
@@ -497,12 +528,25 @@ def run(
                 output_format = (
                     _dataset_suffix(file_status.filename) or DEFAULT_OUTPUT_FORMAT
                 )
-            _run_updates(
+            updated = _run_updates(
                 datasets_checked,
                 root=args.root,
                 output_format=output_format,
                 write_errors=args.write_errors,
                 cleanup_files=args.cleanup,
+            )
+            summary_filename, updated_dataset = updated[file_status.filename]
+            datasets[file_status.filename] = updated_dataset
+        if args.base:
+            added, removed, changed = get_change_stats(
+                datasets, [file_status], base=args.base
+            )
+            change_stats[summary_filename] = (added, removed, changed)
+            logger.info(
+                "Summary: +%d -%d Δ%d reaction IDs",
+                len(added),
+                len(removed),
+                len(changed),
             )
     if validation_errors:
         raise validations.ValidationError(
@@ -530,8 +574,7 @@ def run(
         if args.issue and args.token:
             client = github.Github(args.token)
             repo = client.get_repo(os.environ["GITHUB_REPOSITORY"])
-            issue = repo.get_issue(int(args.issue))
-            issue.create_comment("\n".join(comment))
+            _write_change_summary(repo.get_issue(int(args.issue)), "\n".join(comment))
     else:
         total_added, total_removed, total_changed = None, None, None
     return total_added, total_removed, total_changed
